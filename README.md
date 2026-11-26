@@ -129,7 +129,7 @@ ssh -i ~/.ssh/ifsul_labs root@<ip-da-maquina>
 | Área | Programas |
 |---|---|
 | Redes | Cisco Packet Tracer 9.0.1, nmap, traceroute, net-tools |
-| Programação | VS Code, Eclipse, IntelliJ IDEA Community, Android Studio, Spring Tools, OpenJDK, Node.js, Git, Postman |
+| Programação | VS Code, Sublime Text, Eclipse, IntelliJ IDEA Community, Android Studio, Spring Tools, OpenJDK, Node.js, Git, Postman |
 | Banco de dados | MySQL, MySQL Workbench, MongoDB (com `mongosh`), brModelo |
 | Web | Apache, PHP |
 | Ciência de dados | pandas, scikit-learn, matplotlib e seaborn no `python3` do Ubuntu |

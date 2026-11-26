@@ -65,6 +65,7 @@ SNAPS=(
     "node|--classic|trilha"                     # canal latest do snap node está vazio
     "android-studio|--classic"
     "code|--classic"
+    "sublime-text|--classic"
     "mysql-workbench-community|"
     "arduino||trilha"                           # latest ainda é a IDE 1.8.19
     "postman|"
