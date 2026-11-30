@@ -295,8 +295,9 @@ ExecStart=/usr/local/sbin/identidade-clone
 WantedBy=multi-user.target
 EOT
     # Nome da máquina via FOG (MAC -> hostname). Roda só enquanto existir o marcador
-    # nome-pendente, tenta por ~2,5 min (rede/DHCP podem demorar) e, se não achar, tenta
-    # de novo no próximo boot. Ao aplicar o nome, apaga o marcador.
+    # nome-pendente e tenta 30 vezes: ~2,5 min, ou até ~7,5 min se o FOG não responder
+    # (10 s de espera de conexão por tentativa). Roda em segundo plano, sem atrasar o
+    # boot. Se não achar, tenta de novo no próximo boot. Ao aplicar o nome, apaga o marcador.
     cat > /usr/local/sbin/nome-fog <<EOT
 #!/bin/bash
 FOG_SERVER="$FOG_SERVER"
