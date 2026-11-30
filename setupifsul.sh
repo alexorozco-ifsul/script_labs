@@ -6,15 +6,24 @@
 # Fluxo previsto:
 #   1. Rodar este script UMA vez na máquina-template (faz os downloads pesados).
 #   2. A TI clona a template para as máquinas do laboratório.
-#   3. Em cada máquina, o laboratorista só liga e define nome e IP (conforme a
-#      posição do PC). No primeiro boot, o serviço identidade-clone gera a
-#      identidade própria da máquina e reinicia uma vez, sozinho.
+#   3. Em cada máquina, o laboratorista só liga e define o IP (conforme a posição
+#      do PC). No primeiro boot, o serviço identidade-clone gera a identidade
+#      própria da máquina e reinicia uma vez, sozinho. No boot seguinte, o serviço
+#      nome-fog consulta o FOG pelo MAC e aplica o nome cadastrado lá.
 #
 # Rodar o script de novo numa máquina é opcional: serve para corrigir uma etapa
 # que falhou ou aplicar mudanças novas deste repositório.
 #
 # Uso:   wget -qO setupifsul.sh https://raw.githubusercontent.com/alexorozco-ifsul/script_labs/main/setupifsul.sh
 #        sudo bash setupifsul.sh
+#
+# Senha do administrador (ifsul) pelo arquivo ".env" (opcional, só na primeira
+# execução): se existir um ".env" na mesma pasta do script com a linha
+# ROOT_PASS=suasenha  o script aplica a senha ao usuário ifsul e, em seguida,
+# APAGA o arquivo (com shred). Nas execuções seguintes a senha já definida no
+# ifsul é mantida, sem perguntar e sem alterar. Sem o .env, a senha que o ifsul
+# já tem (a definida na instalação do Ubuntu) é mantida; o script só pergunta a
+# senha no terminal se o ifsul estiver sem senha.
 #
 # O script pode ser executado novamente na mesma máquina: cada etapa verifica o
 # que já foi feito. Uma etapa que falha não interrompe as outras; no final é
@@ -24,12 +33,46 @@
 set -uo pipefail
 
 # ----------------------------------------------------------------------------
+# Root e arquivo .env (opcional)
+# ----------------------------------------------------------------------------
+if [ "$EUID" -ne 0 ]; then
+    echo "Execute como root: sudo bash $0"
+    exit 1
+fi
+
+# Senha do administrador vinda de um .env ao lado do script (ou de ROOT_PASS no ambiente).
+# O arquivo NÃO é executado: só a linha ROOT_PASS=... é lida, como texto (aspas
+# simples ou duplas em volta são opcionais). Como guarda uma senha, o script o deixa
+# com dono root e permissão 600 antes de ler. A remoção acontece em senha_root(),
+# depois que a senha foi aplicada.
+ROOT_PASS="${ROOT_PASS:-}"
+ENV_USADO=""
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+ENV_FILE="${ENV_FILE:-${SCRIPT_DIR:+$SCRIPT_DIR/.env}}"
+if [ -z "$ROOT_PASS" ] && [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
+    if [ "$(stat -c '%U:%a' "$ENV_FILE")" != "root:600" ]; then
+        printf '\033[1;33m[AVISO]\033[0m Ajustando %s para dono root e permissão 600 (só o root lê).\n' "$ENV_FILE"
+        chown root:root "$ENV_FILE" && chmod 600 "$ENV_FILE" || {
+            echo "Não foi possível proteger $ENV_FILE; abortando."; exit 1; }
+    fi
+    ROOT_PASS=$(sed -n 's/^ROOT_PASS=//p' "$ENV_FILE" | head -n 1 | tr -d '\r')
+    ROOT_PASS=${ROOT_PASS#[\"\']}; ROOT_PASS=${ROOT_PASS%[\"\']}
+    if [ -n "$ROOT_PASS" ]; then
+        ENV_USADO=$ENV_FILE
+        echo "Senha do administrador lida de $ENV_FILE (o arquivo será apagado após aplicá-la)."
+    else
+        echo "Aviso: $ENV_FILE não tem a linha ROOT_PASS=...; arquivo ignorado."
+    fi
+fi
+
+# ----------------------------------------------------------------------------
 # Configurações
 # ----------------------------------------------------------------------------
 REPO="https://raw.githubusercontent.com/alexorozco-ifsul/script_labs/main"
 ALUNO="alunoinfo"                 # usuário dos alunos (home limpa a cada sessão)
 ADMIN="ifsul"                     # usuário administrador (escondido da tela de login)
 SWAP_GB=20                        # tamanho do /swapfile adicional
+FOG_SERVER="172.16.0.50"          # servidor FOG que informa o nome da máquina pelo MAC
 
 PT_URL="https://www.dropbox.com/scl/fi/4yn88h3o8ihbiodj3twme/CiscoPacketTracer_901_Ubuntu_64bit.deb?rlkey=p80dod2n2jg2mgq74sgstg0vt&st=tuehpkz6&dl=1"
 PT_SHA256="3683dd87e779885372ae9a35c1a6e594d12f493e649e7c697408729c1459479b"
@@ -138,11 +181,6 @@ saida_contem() {
 # ----------------------------------------------------------------------------
 # Verificações iniciais
 # ----------------------------------------------------------------------------
-if [ "$EUID" -ne 0 ]; then
-    echo "Execute como root: sudo bash $0"
-    exit 1
-fi
-
 . /etc/os-release
 if [ "${VERSION_ID:-}" != "26.04" ]; then
     aviso "Este script foi feito para o Ubuntu 26.04 (detectado: ${PRETTY_NAME:-desconhecido})."
@@ -155,14 +193,14 @@ if ! wget -q --spider --timeout=15 "$REPO/setupifsul.sh"; then
     exit 1
 fi
 
-# Senha do root: definida uma única vez, na template (num Ubuntu recém-instalado o
-# root vem bloqueado, sem senha). Nos clones ela já existe e o script não pergunta.
-# Para trocar depois: sudo passwd root
-root_tem_senha() { [[ "$(getent shadow root | cut -d: -f2)" == \$* ]]; }
-if [ -z "${ROOT_PASS:-}" ] && ! root_tem_senha; then
-    echo "O root ainda não tem senha (primeira execução, na template)."
+# Senha do administrador ($ADMIN = ifsul): definida uma única vez, na template.
+# Nos clones ela já existe e o script não pergunta.
+# Para trocar depois: sudo passwd ifsul
+admin_tem_senha() { [[ "$(getent shadow "$ADMIN" | cut -d: -f2)" == \$* ]]; }
+if [ -z "${ROOT_PASS:-}" ] && ! admin_tem_senha; then
+    echo "O usuário $ADMIN ainda não tem senha (primeira execução, na template)."
     while true; do
-        read -r -s -p "Nova senha do root: " ROOT_PASS; echo
+        read -r -s -p "Nova senha para $ADMIN: " ROOT_PASS; echo
         read -r -s -p "Repita a senha: " r; echo
         [ -n "$ROOT_PASS" ] && [ "$ROOT_PASS" = "$r" ] && break
         echo "As senhas não conferem ou estão vazias. Tente de novo."
@@ -180,18 +218,30 @@ trap 'rm -rf "$TMP"' EXIT
 # ----------------------------------------------------------------------------
 senha_root() {
     if [ -z "${ROOT_PASS:-}" ]; then
-        echo "Senha do root já definida (veio da template): mantida."
+        echo "Senha de $ADMIN já definida: mantida."
         return 0
     fi
-    echo "root:$ROOT_PASS" | chpasswd
+    if ! id "$ADMIN" >/dev/null 2>&1; then
+        echo "Erro: usuário $ADMIN não existe no sistema."
+        return 1
+    fi
+    echo "$ADMIN:$ROOT_PASS" | chpasswd || return 1
+    # Senha aplicada: o .env (senha em texto puro) não é mais necessário
+    if [ -n "$ENV_USADO" ] && [ -f "$ENV_USADO" ]; then
+        shred -u "$ENV_USADO" 2>/dev/null || rm -f "$ENV_USADO"
+        [ ! -e "$ENV_USADO" ] && echo "Arquivo $ENV_USADO apagado." ||
+            aviso "Não foi possível apagar $ENV_USADO: apague-o manualmente."
+    fi
+    return 0
 }
 
 # Máquinas clonadas saem com a identidade da template (machine-id, chaves de host do
 # SSH, chave do NetworkManager que gera os endereços IPv6, etc.). Em vez de exigir que
 # o script rode em cada clone, instala um serviço que, no boot, compara o UUID do
 # hardware (placa/VM) com o registrado: se mudou, é um clone -> gera identidade nova e
-# reinicia uma vez. Nome e IP não são alterados: o laboratorista define conforme a
-# posição do PC no laboratório.
+# reinicia uma vez. O nome da máquina vem do FOG (consulta pelo MAC, serviço
+# nome-fog, feita depois do reboot, quando a rede já está ativa). O IP não é
+# alterado: o laboratorista define conforme a posição do PC no laboratório.
 identidade() {
     mkdir -p /var/lib/setupifsul
     cat > /usr/local/sbin/identidade-clone <<'EOT'
@@ -214,6 +264,10 @@ ssh-keygen -A
 rm -f /var/lib/NetworkManager/secret_key /var/lib/NetworkManager/*.lease
 # Segredo e semente aleatória do systemd (recriados automaticamente)
 rm -f /var/lib/systemd/credential.secret /var/lib/systemd/random-seed
+# Clone: o nome da template não vale mais. A rede ainda não subiu neste ponto (este
+# serviço roda antes do NetworkManager), então só marca que falta buscar o nome no
+# FOG; o serviço nome-fog faz isso quando a rede estiver ativa.
+touch /var/lib/setupifsul/nome-pendente
 
 # Só reinicia se o registro foi gravado (senão reiniciaria em todo boot)
 if ! { echo "$UUID" > "$ESTADO" && [ "$(cat "$ESTADO")" = "$UUID" ]; }; then
@@ -240,7 +294,82 @@ ExecStart=/usr/local/sbin/identidade-clone
 [Install]
 WantedBy=multi-user.target
 EOT
-    systemctl daemon-reload && systemctl enable identidade-clone.service || return 1
+    # Nome da máquina via FOG (MAC -> hostname). Roda só enquanto existir o marcador
+    # nome-pendente, tenta por ~2,5 min (rede/DHCP podem demorar) e, se não achar, tenta
+    # de novo no próximo boot. Ao aplicar o nome, apaga o marcador.
+    cat > /usr/local/sbin/nome-fog <<EOT
+#!/bin/bash
+FOG_SERVER="$FOG_SERVER"
+EOT
+    cat >> /usr/local/sbin/nome-fog <<'EOT'
+# Consulta o FOG pelo MAC e aplica o hostname cadastrado (resposta "#!ok=NOME").
+# Uso: nome-fog [--forcar] [tentativas]   (5 s entre tentativas; padrão 30)
+#   Sem --forcar só age se existir o marcador nome-pendente (criado nos clones).
+#   Com --forcar consulta o FOG mesmo sem o marcador (execução manual do setup).
+PENDENTE=/var/lib/setupifsul/nome-pendente
+FORCAR=""
+[ "${1:-}" = "--forcar" ] && { FORCAR=1; shift; }
+TENTATIVAS=${1:-30}
+[ -f "$PENDENTE" ] || [ -n "$FORCAR" ] || exit 0
+DIAG=""
+
+# MACs das placas físicas (ignora lo, bridges, docker, VirtualBox etc.: não têm "device")
+macs() {
+    local d m
+    for d in /sys/class/net/*; do
+        [ -e "$d/device" ] || continue
+        m=$(cat "$d/address" 2>/dev/null)
+        [ -n "$m" ] && [ "$m" != "00:00:00:00:00:00" ] && echo "$m"
+    done
+}
+
+for i in $(seq "$TENTATIVAS"); do
+    for MAC in $(macs); do
+        RESP=$(curl -fs --connect-timeout 10 "http://${FOG_SERVER}/fog/service/hostname.php?mac=${MAC}") || {
+            DIAG="$MAC => sem resposta do FOG ($FOG_SERVER)"; continue; }
+        DIAG="$MAC => resposta do FOG: ${RESP:0:120}"
+        NOVO=$(sed -n 's/^#!ok=//p' <<< "$RESP" | head -n 1 | tr -d '\r[:space:]')
+        # Nome válido (letras, números e hífen, até 63 caracteres) e diferente de "Null"
+        [[ "$NOVO" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,62})$ ]] || continue
+        [ "${NOVO,,}" != "null" ] || continue
+
+        echo "FOG ($FOG_SERVER) devolveu o nome $NOVO para o MAC $MAC"
+        hostnamectl set-hostname "$NOVO" || continue
+        if grep -q '^127\.0\.1\.1' /etc/hosts; then
+            sed -i "s/^127\.0\.1\.1.*/127.0.1.1    $NOVO/" /etc/hosts
+        else
+            echo "127.0.1.1    $NOVO" >> /etc/hosts
+        fi
+        rm -f "$PENDENTE"
+        logger -t nome-fog "Hostname alterado para $NOVO (MAC $MAC)"
+        exit 0
+    done
+    sleep 5
+done
+logger -t nome-fog "FOG não devolveu um nome válido. MACs: $(macs | tr '\n' ' ')| $DIAG"
+echo "FOG não devolveu um nome válido. MACs testados: $(macs | tr '\n' ' ')"
+echo "Última resposta: ${DIAG:-nenhuma (nenhuma placa de rede física encontrada?)}"
+exit 1
+EOT
+    chmod 755 /usr/local/sbin/nome-fog
+
+    cat > /etc/systemd/system/nome-fog.service <<'EOT'
+[Unit]
+Description=Define o nome da máquina consultando o FOG pelo MAC
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/setupifsul/nome-pendente
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/nome-fog
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
+EOT
+    systemctl daemon-reload &&
+    systemctl enable identidade-clone.service nome-fog.service || return 1
 
     # Primeira execução (template): registra o hardware atual, sem trocar nada.
     # Se o script rodar num clone cujo serviço ainda não agiu, gera a identidade
@@ -250,8 +379,14 @@ EOT
             echo desconhecido > /var/lib/setupifsul/uuid
         echo "Hardware desta máquina registrado como referência (template)."
     else
-        /usr/local/sbin/identidade-clone --sem-reiniciar
+        /usr/local/sbin/identidade-clone --sem-reiniciar || return 1
     fi
+    # Já com rede: busca o nome no FOG agora, em qualquer execução do setup (mesmo que a
+    # máquina não tenha sido detectada como clone). Se for clone e falhar, o marcador
+    # fica e o serviço nome-fog tenta de novo a cada boot.
+    /usr/local/sbin/nome-fog --forcar 3 ||
+        aviso "Nome não obtido do FOG (veja a mensagem acima). Confira se o MAC está cadastrado no FOG."
+    return 0
 }
 
 # O instalador do Ubuntu grava /etc/netplan/00-installer-config.yaml com dhcp4: true.
@@ -491,15 +626,16 @@ docker_rootless_aluno() {
 }
 
 ssh_config() {
-    mkdir -p /root/.ssh && chmod 700 /root/.ssh &&
-    baixa_repo ifsul_labs.pub /root/.ssh/authorized_keys &&
-    chmod 600 /root/.ssh/authorized_keys || return 1
+    mkdir -p "/home/$ADMIN/.ssh" && chmod 700 "/home/$ADMIN/.ssh" &&
+    baixa_repo ifsul_labs.pub "/home/$ADMIN/.ssh/authorized_keys" &&
+    chmod 600 "/home/$ADMIN/.ssh/authorized_keys" &&
+    chown -R "$ADMIN:$ADMIN" "/home/$ADMIN/.ssh" || return 1
     # Arquivo próprio em sshd_config.d (vale antes do sshd_config principal)
-    cat > /etc/ssh/sshd_config.d/10-ifsul.conf <<'EOT'
+    cat > /etc/ssh/sshd_config.d/10-ifsul.conf <<EOT
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-PermitRootLogin prohibit-password
-AllowUsers root
+PermitRootLogin no
+AllowUsers $ADMIN
 EOT
     sshd -t || return 1
     systemctl enable ssh && systemctl try-reload-or-restart ssh
@@ -680,8 +816,8 @@ limpeza_final() {
 # ----------------------------------------------------------------------------
 # Execução
 # ----------------------------------------------------------------------------
-passo "Identidade de clones (1º boot)"     identidade
-passo "Senha do root"                       senha_root
+passo "Identidade e nome (FOG) dos clones"   identidade
+passo "Senha do administrador ($ADMIN)"     senha_root
 passo "Rede (netplan e DHCP por MAC)"       rede
 snaps_inicia
 passo "Atualização do sistema"              apt_base
@@ -701,7 +837,7 @@ passo "Wallpaper, defaults e login"         visual
 passo "Swap de ${SWAP_GB} GB"               swap
 passo "Snaps"                               snaps_aguarda
 passo "Home do $ALUNO limpa a cada sessão"  home_limpa
-passo "SSH (somente root com chave)"        ssh_config
+passo "SSH (somente $ADMIN com chave)"      ssh_config
 passo "Limpeza do apt"                      limpeza_final
 
 # ----------------------------------------------------------------------------

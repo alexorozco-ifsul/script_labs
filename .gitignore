@@ -1,3 +1,6 @@
 # Chaves privadas nunca vão para o repositório
 *private*
 *.key
+
+# Senha do administrador (lida pelo setupifsul.sh): nunca vai para o repositório
+.env
