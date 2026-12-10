@@ -81,12 +81,27 @@ Ele age só uma vez por máquina. Também age se a placa-mãe for trocada.
 ### Rodar o script de novo (opcional)
 
 O script pode ser executado de novo em qualquer máquina, a qualquer momento, para
-corrigir algo que falhou ou aplicar mudanças novas deste repositório. Ele pula o
-que já está feito, não pergunta nada e consulta o nome no FOG de novo:
+corrigir algo que falhou ou aplicar mudanças novas deste repositório. Ele não
+pergunta nada e consulta o nome no FOG de novo:
 
 ```bash
 wget -qO setupifsul.sh https://raw.githubusercontent.com/alexorozco-ifsul/script_labs/main/setupifsul.sh
 sudo bash setupifsul.sh
+```
+
+**Etapas já concluídas são puladas** (aparecem como `[PULADA]`): roda só o que
+falhou antes ou é novo no script. Isso vale também para máquinas onde uma versão
+anterior do script já rodou, porque o script consulta o log das execuções
+anteriores. Algumas etapas (pacotes, snaps, Packet Tracer, Python de IA, swap)
+verificam sozinhas o que falta e por isso rodam sempre, mas só instalam o que
+estiver faltando.
+
+Para forçar uma etapa a rodar de novo:
+
+```bash
+sudo bash setupifsul.sh --ajuda                 # lista os nomes das etapas
+sudo bash setupifsul.sh --refazer mongodb       # refaz só as etapas citadas
+sudo bash setupifsul.sh --refazer               # refaz todas
 ```
 
 ---
@@ -99,7 +114,7 @@ lista as que falharam.
 1. Veja o motivo no log: `/var/log/setupifsul.log`
    (os programas snap têm um log próprio: `/var/log/setupifsul-snaps.log`).
 2. A causa mais comum é **queda de rede** ou um site fora do ar por alguns minutos.
-3. Resolvido o problema, **rode o script de novo**. Ele refaz só o que faltou;
+3. Resolvido o problema, **rode o script de novo**. Ele refaz só o que falhou;
    o que já foi feito é pulado.
 
 Rodar o script várias vezes na mesma máquina é seguro.
@@ -140,13 +155,13 @@ ssh -i ~/.ssh/ifsul_labs ifsul@<ip-da-maquina>
 | Banco de dados | MySQL, MySQL Workbench, MongoDB (com `mongosh`), brModelo |
 | Web | Apache, PHP |
 | Ciência de dados | pandas, scikit-learn, matplotlib e seaborn no `python3` do Ubuntu |
-| IA | Python 3.13 com TensorFlow e PyTorch, além de pandas, scikit-learn, matplotlib e seaborn (comando `python-ia`) |
+| IA | TensorFlow e PyTorch, além de pandas, scikit-learn, matplotlib e seaborn, num ambiente próprio com o Python do Ubuntu (comando `python-ia`) |
 | Contêineres | Docker e Docker Compose (cada aluno usa o seu, sem acesso de administrador) |
 | Outros | LibreOffice, VLC, VirtualBox, Arduino IDE, Blender, Blockbench |
 
-Os programas são instalados sempre na **versão mais nova** disponível no momento em
-que o script roda. As exceções são o Packet Tracer (versão fixa) e o Python 3.13 do
-ambiente de IA (o TensorFlow ainda não funciona com versões mais novas do Python).
+Os programas são instalados na **versão mais nova** disponível no momento em que
+a etapa roda. A exceção é o Packet Tracer (versão fixa). Depois disso, o Ubuntu e
+o snap mantêm os programas atualizados.
 
 ### Usuário dos alunos
 

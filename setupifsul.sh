@@ -25,12 +25,66 @@
 # já tem (a definida na instalação do Ubuntu) é mantida; o script só pergunta a
 # senha no terminal se o ifsul estiver sem senha.
 #
-# O script pode ser executado novamente na mesma máquina: cada etapa verifica o
-# que já foi feito. Uma etapa que falha não interrompe as outras; no final é
-# mostrado um resumo com as falhas. Log completo em /var/log/setupifsul.log
+# O script pode ser executado novamente na mesma máquina: as etapas já concluídas
+# (registradas em /var/lib/setupifsul/etapas ou marcadas "[OK]" no log de uma
+# execução anterior) são PULADAS; só roda o que falhou ou é novo. Para refazer:
+#   sudo bash setupifsul.sh --refazer              (todas as etapas)
+#   sudo bash setupifsul.sh --refazer python_ia    (só as etapas citadas)
+#   sudo bash setupifsul.sh --ajuda                (lista os nomes das etapas)
+# Uma etapa que falha não interrompe as outras; no final é mostrado um resumo com
+# as falhas. Log completo em /var/log/setupifsul.log
 # =============================================================================
 
 set -uo pipefail
+
+# ----------------------------------------------------------------------------
+# Opções: --refazer [etapa...]  e  --ajuda
+# ----------------------------------------------------------------------------
+REFAZER=()
+AJUDA=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        --refazer)
+            shift
+            while [ $# -gt 0 ] && [[ $1 != -* ]]; do REFAZER+=("$1"); shift; done
+            [ ${#REFAZER[@]} -gt 0 ] || REFAZER=(todas)
+            ;;
+        -h|--ajuda|--help) AJUDA=1; shift ;;
+        *) echo "Opção desconhecida: $1 (use --ajuda)"; exit 1 ;;
+    esac
+done
+
+# Etapas, lidas das linhas "passo" do fim deste arquivo: "função|descrição|sempre"
+lista_etapas() {
+    sed -nE 's/^passo (--sempre )?"([^"]*)" +([a-z_]+)$/\3|\2|\1/p' "${BASH_SOURCE[0]}"
+}
+if [ -n "$AJUDA" ]; then
+    cat <<'EOT'
+Uso: sudo bash setupifsul.sh [--refazer [etapa...]]
+
+Sem opções, roda só as etapas que ainda não foram concluídas nesta máquina.
+  --refazer            refaz todas as etapas
+  --refazer etapa...   refaz só as etapas citadas (nomes abaixo)
+
+Etapas (* = verifica sozinha o que falta e roda em toda execução):
+EOT
+    lista_etapas | while IFS='|' read -r f d sempre; do
+        # Troca $ADMIN, $ALUNO e ${SWAP_GB} pelos valores da seção Configurações
+        for v in ADMIN ALUNO SWAP_GB; do
+            val=$(sed -nE "s/^$v=\"?([^\" ]*)\"?.*/\1/p" "${BASH_SOURCE[0]}" | head -n 1)
+            d=${d//"\${$v}"/$val}; d=${d//"\$$v"/$val}
+        done
+        printf '  %-24s %s%s\n' "$f" "$d" "${sempre:+ *}"
+    done
+    echo
+    echo "Ao refazer usuario_aluno, refaça também home_limpa (que guarda o modelo da home)."
+    exit 0
+fi
+for r in "${REFAZER[@]}"; do
+    [ "$r" = todas ] && continue
+    lista_etapas | cut -d'|' -f1 | grep -Fxq -- "$r" ||
+        { echo "Etapa desconhecida: $r (veja os nomes com --ajuda)"; exit 1; }
+done
 
 # ----------------------------------------------------------------------------
 # Root e arquivo .env (opcional)
@@ -77,8 +131,8 @@ FOG_SERVER="172.16.0.50"          # servidor FOG que informa o nome da máquina 
 PT_URL="https://www.dropbox.com/scl/fi/4yn88h3o8ihbiodj3twme/CiscoPacketTracer_901_Ubuntu_64bit.deb?rlkey=p80dod2n2jg2mgq74sgstg0vt&st=tuehpkz6&dl=1"
 PT_SHA256="3683dd87e779885372ae9a35c1a6e594d12f493e649e7c697408729c1459479b"
 
-# Versões: só o Packet Tracer (arquivo fixo) e o Python do /opt/ia (3.13, o TensorFlow
-# ainda não tem pacotes para o 3.14) são fixos. O resto é sempre a versão mais nova.
+# Versões: só o Packet Tracer (arquivo fixo) é fixo. O resto é instalado na versão
+# mais nova disponível quando a etapa roda.
 
 # Spring Tools: o link da versão atual é lido da página oficial
 STS_PAGINA="https://spring.io/tools"
@@ -130,12 +184,43 @@ TMP=""
 msg()  { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 aviso(){ printf '\033[1;33m[AVISO]\033[0m %s\n' "$*"; }
 
-# passo "descrição" comando [args...]  -> executa, registra e segue em frente
+ESTADO_ETAPAS=/var/lib/setupifsul/etapas    # descrições das etapas concluídas
+
+# A etapa já foi concluída nesta máquina?  Vale o registro em $ESTADO_ETAPAS ou, em
+# máquinas onde uma versão anterior do script rodou (antes deste registro existir),
+# a linha "[OK] descrição" no log. A descrição identifica a etapa: quando o que uma
+# etapa faz muda, muda-se a descrição, e ela roda de novo uma vez.
+etapa_feita() {
+    grep -Fxqs -- "$1" "$ESTADO_ETAPAS" && return 0
+    if grep -Fxqs -- "[OK] $1" "$LOG"; then registra_etapa "$1"; return 0; fi
+    return 1
+}
+registra_etapa() {
+    mkdir -p "$(dirname "$ESTADO_ETAPAS")"
+    grep -Fxqs -- "$1" "$ESTADO_ETAPAS" || echo "$1" >> "$ESTADO_ETAPAS"
+}
+refazer() {
+    local r
+    for r in "${REFAZER[@]}"; do [ "$r" = todas ] || [ "$r" = "$1" ] && return 0; done
+    return 1
+}
+
+# passo [--sempre] "descrição" função [args...]  -> executa, registra e segue em frente
+# Sem --sempre: pula se a etapa já foi concluída. Com --sempre: a etapa roda em toda
+# execução porque ela mesma verifica o que falta (e só faz isso).
 passo() {
+    local sempre=""
+    [ "$1" = "--sempre" ] && { sempre=1; shift; }
     local desc=$1; shift
+    local func=$1
     msg "$desc"
+    if [ -z "$sempre" ] && ! refazer "$func" && etapa_feita "$desc"; then
+        echo "[PULADA] $desc (já concluída; para refazer: --refazer $func)"
+        return 0
+    fi
     if "$@"; then
         echo "[OK] $desc"
+        [ -n "$sempre" ] || registra_etapa "$desc"
     else
         echo "[FALHA] $desc"
         FALHAS+=("$desc")
@@ -382,9 +467,14 @@ EOT
     else
         /usr/local/sbin/identidade-clone --sem-reiniciar || return 1
     fi
-    # Já com rede: busca o nome no FOG agora, em qualquer execução do setup (mesmo que a
-    # máquina não tenha sido detectada como clone). Se for clone e falhar, o marcador
-    # fica e o serviço nome-fog tenta de novo a cada boot.
+    return 0
+}
+
+# Já com rede: busca o nome no FOG agora, em qualquer execução do setup (mesmo que a
+# máquina não tenha sido detectada como clone). Se for clone e falhar, o marcador
+# fica e o serviço nome-fog tenta de novo a cada boot.
+nome_fog() {
+    [ -x /usr/local/sbin/nome-fog ] || { aviso "nome-fog não instalado (etapa de identidade falhou?)"; return 1; }
     /usr/local/sbin/nome-fog --forcar 3 ||
         aviso "Nome não obtido do FOG (veja a mensagem acima). Confira se o MAC está cadastrado no FOG."
     return 0
@@ -435,23 +525,15 @@ snaps_inicia() {
     (
         snap wait system seed.loaded
         for item in "${SNAPS[@]}"; do
-            nome=${item%%|*}; resto=${item#*|}; opts=${resto%%|*}; canal=""
+            nome=${item%%|*}; resto=${item#*|}; opts=${resto%%|*}
+            if snap list "$nome" >/dev/null 2>&1; then
+                echo "[OK] snap $nome (já instalado)"   # o snapd mantém atualizado
+                continue
+            fi
             if [ "$resto" != "$opts" ] && [ "${resto#*|}" = trilha ]; then
                 t=$(snap_trilha_mais_nova "$nome")
-                if [ -n "$t" ]; then canal="$t/stable"; opts="$opts --channel=$canal"
+                if [ -n "$t" ]; then opts="$opts --channel=$t/stable"
                 else echo "snap $nome: trilha mais nova não encontrada, usando latest"; fi
-            fi
-            if snap list "$nome" >/dev/null 2>&1; then
-                # Já instalado: atualiza para a trilha mais nova, se surgiu uma
-                atual=$(snap list "$nome" 2>/dev/null | awk 'NR == 2 { print $4 }')
-                if [ -n "$canal" ] && [ "$atual" != "$canal" ]; then
-                    snap refresh "$nome" --channel="$canal" &&
-                        echo "[OK] snap $nome ($atual -> $canal)" ||
-                        echo "[FALHA] snap $nome ($atual -> $canal)"
-                else
-                    echo "[OK] snap $nome (já instalado)"
-                fi
-                continue
             fi
             # Até 3 tentativas: o apt pode atualizar o snapd ao mesmo tempo e
             # reiniciá-lo no meio de uma instalação
@@ -483,8 +565,18 @@ apt_remover() {
     [ ${#instalados[@]} -eq 0 ] || apt_get purge "${instalados[@]}"
 }
 
+# Instala só os pacotes da lista que ainda faltam (pacotes novos na lista entram
+# numa nova execução); com tudo instalado, não faz nada
 apt_instalar() {
-    apt_get install "${APT_INSTALAR[@]}"
+    local p faltam=()
+    for p in "${APT_INSTALAR[@]}"; do
+        [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ] || faltam+=("$p")
+    done
+    if [ ${#faltam[@]} -eq 0 ]; then
+        echo "Todos os ${#APT_INSTALAR[@]} pacotes já estão instalados."; return 0
+    fi
+    echo "Instalando: ${faltam[*]}"
+    apt_update && apt_get install "${faltam[@]}"
 }
 
 packet_tracer() {
@@ -532,27 +624,44 @@ brmodelo() {
     baixa_repo brmodelo.desktop /usr/share/applications/brmodelo.desktop
 }
 
-# Python 3.13 compartilhado: o TensorFlow ainda não suporta o Python 3.14 do sistema
+# Ambiente de IA (/opt/ia) com o Python do sistema (python3). Até o TensorFlow ter
+# pacotes para o Python do Ubuntu, o ambiente usava um Python 3.13 próprio em
+# /opt/ia-python: se encontrar esse ambiente antigo, recria com o python3 e apaga o 3.13.
 python_ia() {
-    export UV_PYTHON_INSTALL_DIR=/opt/ia-python
-    if command -v uv >/dev/null; then
-        uv self update >/dev/null 2>&1 || true
+    local versao_sis versao_ia=""
+    versao_sis=$(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
+    [ -x /opt/ia/bin/python ] &&
+        versao_ia=$(/opt/ia/bin/python -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)
+
+    if [ "$versao_ia" = "$versao_sis" ] && ia_ok; then
+        echo "Ambiente /opt/ia já pronto, com o Python $versao_sis do sistema."
     else
-        curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh || return 1
+        if [ -e /opt/ia ] && [ "$versao_ia" != "$versao_sis" ]; then
+            echo "Recriando /opt/ia com o Python $versao_sis do sistema (antes: ${versao_ia:-?})."
+            rm -rf /opt/ia
+        fi
+        command -v uv >/dev/null ||
+            curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh || return 1
+        [ -x /opt/ia/bin/python ] ||
+            UV_PYTHON_DOWNLOADS=never uv venv --python /usr/bin/python3 /opt/ia || return 1
+        uv pip install --python /opt/ia/bin/python "${IA_PACOTES[@]}" &&
+        # PyTorch só CPU: a versão padrão traz vários GB de bibliotecas CUDA
+        uv pip install --python /opt/ia/bin/python torch --index-url https://download.pytorch.org/whl/cpu || return 1
     fi
-    [ -x /opt/ia/bin/python ] || uv venv --python 3.13 /opt/ia || return 1
-    uv python install --upgrade --no-bin 3.13 >/dev/null 2>&1 || true   # correções do 3.13
-    # --upgrade: a cada execução as bibliotecas vão para a versão mais nova
-    uv pip install --upgrade --python /opt/ia/bin/python "${IA_PACOTES[@]}" &&
-    # PyTorch só CPU: a versão padrão traz vários GB de bibliotecas CUDA
-    uv pip install --upgrade --python /opt/ia/bin/python torch --index-url https://download.pytorch.org/whl/cpu || return 1
+    # Python 3.13 que o uv tinha baixado para o ambiente antigo: não é mais usado
+    if [ -d /opt/ia-python ]; then
+        echo "Removendo o Python 3.13 antigo (/opt/ia-python)."
+        rm -rf /opt/ia-python
+    fi
     # python-ia: script (não link simbólico). O Python acha o ambiente virtual pelo
     # caminho por onde é chamado; via link em /usr/local/bin ele ignorava o /opt/ia
     # e as bibliotecas não eram encontradas (testado na VM).
-    rm -f /usr/local/bin/python-ia
-    printf '#!/bin/sh\nexec /opt/ia/bin/python "$@"\n' > /usr/local/bin/python-ia
-    chmod 755 /usr/local/bin/python-ia
-    /usr/local/bin/python-ia -c 'import sklearn, matplotlib, pandas, seaborn, torch, tensorflow' 2>/dev/null
+    printf '#!/bin/sh\nexec /opt/ia/bin/python "$@"\n' > /usr/local/bin/python-ia.novo &&
+    chmod 755 /usr/local/bin/python-ia.novo && mv /usr/local/bin/python-ia.novo /usr/local/bin/python-ia
+    ia_ok
+}
+ia_ok() {
+    /opt/ia/bin/python -c 'import sklearn, matplotlib, pandas, seaborn, torch, tensorflow' >/dev/null 2>&1
 }
 
 docker_instalar() {
@@ -817,29 +926,32 @@ limpeza_final() {
 # ----------------------------------------------------------------------------
 # Execução
 # ----------------------------------------------------------------------------
-passo "Identidade e nome (FOG) dos clones"   identidade
-passo "Senha do administrador ($ADMIN)"     senha_root
-passo "Rede (netplan e DHCP por MAC)"       rede
+# --sempre: a etapa verifica sozinha o que falta e roda em toda execução.
+# As demais são puladas quando já concluídas (veja etapa_feita).
+passo "Identidade dos clones (1º boot)"             identidade
+passo --sempre "Nome da máquina (FOG)"              nome_fog
+passo --sempre "Senha do administrador ($ADMIN)"    senha_root
+passo "Rede (netplan e DHCP por MAC)"               rede
 snaps_inicia
-passo "Atualização do sistema"              apt_base
-passo "Remoção de pacotes desnecessários"   apt_remover
-passo "Pacotes do apt (inclui o JDK)"       apt_instalar
-passo "Packet Tracer 9.0.1"                 packet_tracer
-passo "Spring Tools"                        spring_tools
-passo "brModelo"                            brmodelo
-passo "Docker"                              docker_instalar
-passo "Python para IA (/opt/ia)"            python_ia
-passo "Usuário $ALUNO"                      usuario_aluno
-passo "Docker rootless do $ALUNO"           docker_rootless_aluno
-passo "MySQL"                               mysql_config
-passo "MongoDB"                             mongodb
-passo "Apache (/var/www/html)"              apache_config
-passo "Wallpaper, defaults e login"         visual
-passo "Swap de ${SWAP_GB} GB"               swap
-passo "Snaps"                               snaps_aguarda
-passo "Home do $ALUNO limpa a cada sessão"  home_limpa
-passo "SSH (somente $ADMIN com chave)"      ssh_config
-passo "Limpeza do apt"                      limpeza_final
+passo "Atualização do sistema"                      apt_base
+passo --sempre "Remoção de pacotes desnecessários"  apt_remover
+passo --sempre "Pacotes do apt (inclui o JDK)"      apt_instalar
+passo --sempre "Packet Tracer 9.0.1"                packet_tracer
+passo "Spring Tools"                                spring_tools
+passo "brModelo"                                    brmodelo
+passo "Docker"                                      docker_instalar
+passo --sempre "Python para IA (/opt/ia)"           python_ia
+passo "Usuário $ALUNO"                              usuario_aluno
+passo "Docker rootless do $ALUNO"                   docker_rootless_aluno
+passo "MySQL"                                       mysql_config
+passo "MongoDB"                                     mongodb
+passo "Apache (/var/www/html)"                      apache_config
+passo "Wallpaper, defaults e login"                 visual
+passo --sempre "Swap de ${SWAP_GB} GB"              swap
+passo --sempre "Snaps"                              snaps_aguarda
+passo "Home do $ALUNO limpa a cada sessão"          home_limpa
+passo "SSH (somente $ADMIN com chave)"              ssh_config
+passo --sempre "Limpeza do apt"                     limpeza_final
 
 # ----------------------------------------------------------------------------
 # Resumo
