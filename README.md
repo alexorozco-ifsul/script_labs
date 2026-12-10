@@ -154,8 +154,7 @@ ssh -i ~/.ssh/ifsul_labs ifsul@<ip-da-maquina>
 | Programação | VS Code, Sublime Text, Eclipse, IntelliJ IDEA Community, Android Studio, Spring Tools, OpenJDK, Node.js, Git, Postman |
 | Banco de dados | MySQL, MySQL Workbench, MongoDB (com `mongosh`), brModelo |
 | Web | Apache, PHP |
-| Ciência de dados | pandas, scikit-learn, matplotlib e seaborn no `python3` do Ubuntu |
-| IA | TensorFlow e PyTorch, além de pandas, scikit-learn, matplotlib e seaborn, num ambiente próprio com o Python do Ubuntu (comando `python-ia`) |
+| Ciência de dados e IA | pandas, scikit-learn, matplotlib, seaborn, TensorFlow e PyTorch, prontos no `python3` |
 | Contêineres | Docker e Docker Compose (cada aluno usa o seu, sem acesso de administrador) |
 | Outros | LibreOffice, VLC, VirtualBox, Arduino IDE, Blender, Blockbench |
 

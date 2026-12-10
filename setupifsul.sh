@@ -149,9 +149,6 @@ APT_INSTALAR=(
     net-tools traceroute nmap openssh-server
     mysql-server apache2 php libapache2-mod-php php-mysql
     python3-pip python3-venv
-    # Ciência de dados no python3 do sistema (versões do Ubuntu); o python-ia tem
-    # as mesmas bibliotecas, mais TensorFlow e PyTorch
-    python3-pandas python3-sklearn python3-matplotlib python3-seaborn
 )
 
 # "nome|opções[|trilha]" - instalados em segundo plano, em paralelo com o resto.
@@ -171,6 +168,7 @@ SNAPS=(
     "intellij-idea-community|--classic"
 )
 
+# Bibliotecas de ciência de dados e IA do python3 dos usuários (ambiente /opt/ia)
 IA_PACOTES=(scikit-learn matplotlib pandas seaborn tensorflow ipykernel)
 
 # ----------------------------------------------------------------------------
@@ -624,9 +622,14 @@ brmodelo() {
     baixa_repo brmodelo.desktop /usr/share/applications/brmodelo.desktop
 }
 
-# Ambiente de IA (/opt/ia) com o Python do sistema (python3). Até o TensorFlow ter
-# pacotes para o Python do Ubuntu, o ambiente usava um Python 3.13 próprio em
-# /opt/ia-python: se encontrar esse ambiente antigo, recria com o python3 e apaga o 3.13.
+# Bibliotecas de ciência de dados e IA no python3 dos usuários. Não dá para instalar
+# TensorFlow/PyTorch com pip direto no Python do Ubuntu (ele é gerenciado pelo apt e
+# bloqueia o pip). Então ficam num ambiente virtual em /opt/ia, feito com o próprio
+# Python do sistema, e /opt/ia/bin vai para o início do PATH de todos os usuários:
+# "python3", "python" e "pip" passam a ser os do ambiente. As ferramentas do Ubuntu
+# chamam /usr/bin/python3 pelo caminho completo e não são afetadas.
+# Versões antigas deste script usavam um Python 3.13 próprio (/opt/ia-python) e o
+# comando python-ia: se encontrar isso, recria o ambiente e remove os dois.
 python_ia() {
     local versao_sis versao_ia=""
     versao_sis=$(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
@@ -653,12 +656,21 @@ python_ia() {
         echo "Removendo o Python 3.13 antigo (/opt/ia-python)."
         rm -rf /opt/ia-python
     fi
-    # python-ia: script (não link simbólico). O Python acha o ambiente virtual pelo
-    # caminho por onde é chamado; via link em /usr/local/bin ele ignorava o /opt/ia
-    # e as bibliotecas não eram encontradas (testado na VM).
-    printf '#!/bin/sh\nexec /opt/ia/bin/python "$@"\n' > /usr/local/bin/python-ia.novo &&
-    chmod 755 /usr/local/bin/python-ia.novo && mv /usr/local/bin/python-ia.novo /usr/local/bin/python-ia
-    ia_ok
+    rm -f /usr/local/bin/python-ia      # comando antigo, não é mais necessário
+    # /opt/ia/bin no início do PATH (sessão gráfica e terminais). É o mesmo mecanismo
+    # do "activate" de um ambiente virtual: o Python acha o ambiente pelo caminho
+    # por onde é chamado.
+    cat > /etc/profile.d/ia-python.sh <<'EOT'
+# python3, python e pip dos usuários = ambiente /opt/ia (bibliotecas de IA).
+# Não vale para o root: scripts de sistema continuam com o Python do Ubuntu.
+if [ "$(id -u)" -ne 0 ]; then
+    case ":$PATH:" in
+        *:/opt/ia/bin:*) ;;
+        *) PATH="/opt/ia/bin:$PATH"; export PATH ;;
+    esac
+fi
+EOT
+    ia_ok && [ "$(runuser -u "$ALUNO" -- bash -lc 'command -v python3')" = /opt/ia/bin/python3 ]
 }
 ia_ok() {
     /opt/ia/bin/python -c 'import sklearn, matplotlib, pandas, seaborn, torch, tensorflow' >/dev/null 2>&1
@@ -940,8 +952,8 @@ passo --sempre "Packet Tracer 9.0.1"                packet_tracer
 passo "Spring Tools"                                spring_tools
 passo "brModelo"                                    brmodelo
 passo "Docker"                                      docker_instalar
-passo --sempre "Python para IA (/opt/ia)"           python_ia
 passo "Usuário $ALUNO"                              usuario_aluno
+passo --sempre "Python com bibliotecas de IA"       python_ia
 passo "Docker rootless do $ALUNO"                   docker_rootless_aluno
 passo "MySQL"                                       mysql_config
 passo "MongoDB"                                     mongodb
