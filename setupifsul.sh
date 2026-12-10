@@ -651,6 +651,11 @@ python_ia() {
         # PyTorch só CPU: a versão padrão traz vários GB de bibliotecas CUDA
         uv pip install --python /opt/ia/bin/python torch --index-url https://download.pytorch.org/whl/cpu || return 1
     fi
+    # pip do próprio ambiente, para "pip list"/"pip show" mostrarem as bibliotecas do
+    # python3 dos usuários (o uv cria o ambiente sem pip)
+    if [ ! -x /opt/ia/bin/pip ]; then
+        uv pip install --python /opt/ia/bin/python pip || return 1
+    fi
     # Python 3.13 que o uv tinha baixado para o ambiente antigo: não é mais usado
     if [ -d /opt/ia-python ]; then
         echo "Removendo o Python 3.13 antigo (/opt/ia-python)."
